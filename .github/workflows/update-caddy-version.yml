@@ -1,6 +1,7 @@
 # Propagates the upstream Caddy version from caddy-cloudflare/Dockerfile
-# (kept current by Dependabot) to the other Dockerfiles, so they stay in
-# sync. It no longer creates the git tag / GitHub release — the consolidated
+# (kept current by Dependabot, which tracks the literal version pinned in
+# its FROM tags) to the other Dockerfiles, so they stay in sync. It no
+# longer creates the git tag / GitHub release — the consolidated
 # build-and-release.yml produces the single aggregated
 # "v<version>-<build_time>-custom" release.
 name: Propagate Caddy version
@@ -35,12 +36,16 @@ jobs:
             set -euo pipefail
 
               # Canonical source read caddy-cloudflare/Dockerfile, which
-              # Dependabot keeps current for the docker ecosystem.
+              # Dependabot keeps current for the docker ecosystem. The
+              # version is pinned literally in the FROM lines
+              # ("caddy:<version>" / "caddy:<version>-builder"), so it is
+              # read from the first caddy FROM line.
             version="$(
-              grep -E '^ARG CADDY_VERSION=' caddy-cloudflare/Dockerfile |
-              head -1 |
-              cut -d '=' -f2 |
-              tr -d '[:space:]'
+              grep -E '^FROM[[:space:]]' caddy-cloudflare/Dockerfile |
+                grep -oE 'caddy:[0-9]+\.[0-9]+\.[0-9]+' |
+                head -1 |
+                cut -d ':' -f2 |
+                tr -d '[:space:]'
               )"
 
             if [[ -z "$version" ]]; then
@@ -55,7 +60,9 @@ jobs:
                 echo "Dockerfile not found: $dockerfile"
                 exit 1
               fi
-              sed -i -E "s/ARG CADDY_VERSION=[0-9]+\.[0-9]+\.[0-9]+/ARG CADDY_VERSION=$version/" "$dockerfile"
+              # Replace every "caddy:<version>" occurrence (the -builder and
+              # the runtime FROM line) with the canonical version.
+              sed -i -E "s/caddy:[0-9]+\.[0-9]+\.[0-9]+/caddy:$version/g" "$dockerfile"
             done
 
         - name: Import GPG key
@@ -73,16 +80,17 @@ jobs:
 
               # Re-read the canonical version so the commit message matches.
             version="$(
-              grep -E '^ARG CADDY_VERSION=' caddy-cloudflare/Dockerfile |
-              head -1 |
-              cut -d '=' -f2 |
-              tr -d '[:space:]'
+              grep -E '^FROM[[:space:]]' caddy-cloudflare/Dockerfile |
+                grep -oE 'caddy:[0-9]+\.[0-9]+\.[0-9]+' |
+                head -1 |
+                cut -d ':' -f2 |
+                tr -d '[:space:]'
               )"
 
             if git diff --quiet -- ./*/Dockerfile; then
               echo "All Dockerfiles already on Caddy v$version — nothing to do"
             else
               git add ./*/Dockerfile
-              git commit -S -m "Bump CADDY_VERSION to $version in all Dockerfiles"
+              git commit -S -m "Bump Caddy version to $version in all Dockerfiles"
               git push
             fi

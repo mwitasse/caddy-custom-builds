@@ -7,7 +7,11 @@ updates:
       interval: "weekly"
     assignees:
       - "mwitasse"
-  # Check for Docker image updates
+  # Check for Docker image updates. Only the canonical caddy-cloudflare
+  # Dockerfile is tracked: its FROM lines pin the Caddy version literally
+  # ("caddy:<version>" / "caddy:<version>-builder") so Dependabot can see
+  # them. update-caddy-version.yml propagates each bump to the sibling
+  # Dockerfiles, so they all stay on one version for the shared release tag.
   - package-ecosystem: "docker"
     directory: "/caddy-cloudflare"
     schedule:

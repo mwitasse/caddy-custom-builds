@@ -55,34 +55,39 @@ jobs:
           set -euo pipefail
 
           # caddy-cloudflare/Dockerfile is the canonical source: Dependabot
-          # keeps it current, and update-caddy-version.yml syncs the other
-          # Dockerfiles to it. A sibling that is still lagging (e.g. the very
-          # push that bumped caddy-cloudflare before propagation runs) no
-          # longer aborts the build — we warn and build with the canonical
-          # version for every build since they share one release tag.
+          # keeps it current (the Caddy version is pinned literally in its
+          # FROM tags so Dependabot can track it), and
+          # update-caddy-version.yml syncs the other Dockerfiles to it. A
+          # sibling that is still lagging (e.g. the very push that bumped
+          # caddy-cloudflare before propagation runs) no longer aborts the
+          # build — we warn; note that each build compiles with the version
+          # pinned in its own Dockerfile. The version is read from the first
+          # caddy FROM line ("caddy:<version>" / "caddy:<version>-builder").
           version="$(
-            grep -E '^ARG CADDY_VERSION=' caddy-cloudflare/Dockerfile |
+            grep -E '^FROM[[:space:]]' caddy-cloudflare/Dockerfile |
+              grep -oE 'caddy:[0-9]+\.[0-9]+\.[0-9]+' |
               head -1 |
-              cut -d '=' -f2 |
+              cut -d ':' -f2 |
               tr -d '[:space:]'
           )"
 
           if [[ -z "$version" ]]; then
-            echo "Error: CADDY_VERSION not found in caddy-cloudflare/Dockerfile"
+            echo "Error: Could not determine the Caddy version from the FROM lines of caddy-cloudflare/Dockerfile"
             exit 1
           fi
 
           for dockerfile in caddy-*/Dockerfile; do
             sibling="$(
-              grep -E '^ARG CADDY_VERSION=' "$dockerfile" |
+              grep -E '^FROM[[:space:]]' "$dockerfile" |
+                grep -oE 'caddy:[0-9]+\.[0-9]+\.[0-9]+' |
                 head -1 |
-                cut -d '=' -f2 |
+                cut -d ':' -f2 |
                 tr -d '[:space:]'
             )"
             if [[ "$sibling" == "$version" ]]; then
               echo "$dockerfile -> Caddy $version"
             else
-              echo "WARN: $dockerfile declares Caddy '${sibling:-unset}' but building with canonical $version"
+              echo "WARN: $dockerfile declares Caddy '${sibling:-unset}' but the release is tagged with canonical $version"
             fi
           done
 
@@ -150,8 +155,6 @@ jobs:
           push: true
           provenance: false
           platforms: linux/amd64,linux/arm64,linux/arm/v7
-          build-args: |
-            CADDY_VERSION=${{ needs.metadata.outputs.version }}
           tags: |
             docker.io/${{ secrets.DOCKERHUB_USERNAME }}/${{ matrix.name }}:${{ needs.metadata.outputs.release_tag }}
             docker.io/${{ secrets.DOCKERHUB_USERNAME }}/${{ matrix.name }}:latest

@@ -1,9 +1,10 @@
 # syntax=docker/dockerfile:1
 
-ARG CADDY_VERSION=2.11.9
-
+# Caddy version pinned literally in the FROM tags below for Dependabot;
+# propagated from caddy-cloudflare/Dockerfile by update-caddy-version.yml.
+#
 # Builder runs natively on the runner and cross-compiles for each target platform
-FROM --platform=$BUILDPLATFORM caddy:${CADDY_VERSION}-builder AS builder
+FROM --platform=$BUILDPLATFORM caddy:2.11.9-builder AS builder
 
 ARG TARGETOS
 ARG TARGETARCH
@@ -18,7 +19,7 @@ RUN GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOARM=${TARGETVARIANT#v} \
     --with github.com/caddy-dns/duckdns \
     --with github.com/lucaslorentz/caddy-docker-proxy/v2
 
-FROM caddy:${CADDY_VERSION}
+FROM caddy:2.11.9
 
 COPY --from=builder /usr/bin/caddy /usr/bin/caddy
 
