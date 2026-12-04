@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-ARG CADDY_VERSION=2.11.4
+ARG CADDY_VERSION=2.11.9
 
 # Builder runs natively on the runner and cross-compiles for each target platform
 FROM --platform=$BUILDPLATFORM caddy:${CADDY_VERSION}-builder AS builder
