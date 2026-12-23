@@ -331,6 +331,116 @@ jobs:
           path: versions
           merge-multiple: true
 
+      # Informational scans: a missing or failed scan must not break the release.
+      - name: Download Trivy scan data
+        continue-on-error: true
+        uses: actions/download-artifact@v7
+        with:
+          pattern: trivy-*
+          path: scans
+          merge-multiple: true
+
+      - name: Generate security scan section
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+
+          {
+            echo "## Security scans"
+            echo
+            echo "Scanned with [Trivy](https://github.com/aquasecurity/trivy) \`v0.70.0\` — informational only; findings do not block this release. Full JSON reports are attached to the release."
+            echo
+
+            # --- Repository scan ---
+            if [[ -f scans/trivy-repo.json ]]; then
+              vuln_count="$(jq '[.Results[]?.Vulnerabilities[]?] | length' scans/trivy-repo.json)"
+              misconf_count="$(jq '[.Results[]?.Misconfigurations[]?] | length' scans/trivy-repo.json)"
+              secret_count="$(jq '[.Results[]?.Secrets[]?] | length' scans/trivy-repo.json)"
+
+              echo "### Repository"
+              echo
+              echo "| Scanner | Findings |"
+              echo "| --- | --- |"
+              echo "| Vulnerabilities | ${vuln_count} |"
+              echo "| Misconfigurations | ${misconf_count} |"
+              echo "| Secrets | ${secret_count} |"
+              echo
+
+              if (( misconf_count > 0 )); then
+                jq -r '
+                  .Results[]?.Misconfigurations[]?
+                  | "- `\(.Severity)` **\(.ID)**: \(.Message // "no message")"
+                ' scans/trivy-repo.json | head -10
+                echo
+              fi
+            else
+              echo "### Repository"
+              echo
+              echo "Repository scan: not available."
+              echo
+            fi
+
+            # --- Image scans ---
+            names=()
+            for f in versions/*.json; do
+              names+=("$(jq -r '.name' "$f")")
+            done
+
+            echo "### Images (\`linux/amd64\`)"
+            echo
+            echo "| Build | CRITICAL | HIGH | MEDIUM | LOW |"
+            echo "| --- | --- | --- | --- | --- |"
+
+            missing=()
+            for name in "${names[@]}"; do
+              report="scans/trivy-image-${name}.json"
+              if [[ -f "$report" ]]; then
+                jq -r --arg n "$name" '
+                  def n($s): [.Results[]?.Vulnerabilities[]? | select(.Severity == $s)] | length;
+                  "| \($n) | \(n("CRITICAL")) | \(n("HIGH")) | \(n("MEDIUM")) | \(n("LOW")) |"
+                ' "$report"
+              else
+                missing+=("$name")
+                echo "| ${name} | – | – | – | – |"
+              fi
+            done
+
+            if (( ${#missing[@]} > 0 )); then
+              echo
+              echo "– = scan not available for: ${missing[*]}"
+            fi
+            echo
+
+            # --- Top CRITICAL/HIGH findings per build ---
+            for name in "${names[@]}"; do
+              report="scans/trivy-image-${name}.json"
+              [[ -f "$report" ]] || continue
+
+              findings="$(jq -r '
+                [.Results[]?.Vulnerabilities[]? | select(.Severity == "CRITICAL" or .Severity == "HIGH")]
+                | sort_by(if .Severity == "CRITICAL" then 0 else 1 end)
+                | .[:10][]
+                | "| `\(.VulnerabilityID)` | `\(.PkgName)` | `\(.InstalledVersion)` | \(.FixedVersion // "—") |"
+              ' "$report")"
+
+              if [[ -n "$findings" ]]; then
+                count="$(jq '[.Results[]?.Vulnerabilities[]? | select(.Severity == "CRITICAL" or .Severity == "HIGH")] | length' "$report")"
+                echo "<details>"
+                echo "<summary>CRITICAL/HIGH findings — ${name} (${count})</summary>"
+                echo
+                echo "| CVE | Package | Installed | Fixed |"
+                echo "| --- | --- | --- | --- |"
+                echo "$findings"
+                echo
+                echo "</details>"
+                echo
+              fi
+            done
+          } > security-scans.md
+
+          cat security-scans.md
+
       - name: Generate release notes
         shell: bash
         env:
@@ -390,6 +500,9 @@ jobs:
               echo '```'
               echo
             done
+            if [[ -f security-scans.md ]]; then
+              cat security-scans.md
+            fi
             echo "<!-- versions-signature: ${signature} -->"
           } > release-notes.md
 
@@ -466,3 +579,16 @@ jobs:
           draft: false
           prerelease: false
           generate_release_notes: false
+
+      - name: Upload Trivy reports to the release
+        if: env.DRY_RUN != 'true' && steps.dedup.outputs.result != 'skip'
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          reports=(scans/trivy-*.json)
+          if (( ${#reports[@]} > 0 )); then
+            gh release upload "$RELEASE_TAG" "${reports[@]}" --clobber
+          else
+            echo "No Trivy reports available to attach"
+          fi
