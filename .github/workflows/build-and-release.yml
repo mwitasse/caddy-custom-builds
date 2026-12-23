@@ -8,6 +8,10 @@
 # pushed (`caddy version` / `caddy build-info`) and uploads them as an
 # artifact. The release job turns those artifacts into the release notes and
 # skips the release when the version signature equals the latest release.
+#
+# Each build job additionally scans its pushed image with Trivy (informational
+# only, never blocks a release), and a scan-repo job scans the repository
+# itself; the reports are uploaded as artifacts and attached to the release.
 name: Build and release caddy custom builds
 
 on:
@@ -103,6 +107,42 @@ jobs:
           echo "Build number: $build_time"
           echo "build_time=$build_time" >> "$GITHUB_OUTPUT"
 
+  scan-repo:
+    name: Scan repository with Trivy
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      # Pinned to the commit SHA of the SSH-signed v0.36.0 tag: in March 2026
+      # the trivy-action/setup-trivy version tags were force-pushed with malware
+      # in a supply chain attack, so this workflow pins SHAs instead of tags.
+      # The action itself pins the fixed setup-trivy v0.2.6 internally.
+      # Informational only: exit-code 0 and continue-on-error keep releases unblocked.
+      - name: Trivy scan (vuln, misconfig, secret)
+        continue-on-error: true
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: vuln,misconfig,secret
+          format: json
+          output: trivy-repo.json
+          exit-code: '0'
+          version: v0.70.0
+          timeout: 10m
+
+      - name: Upload Trivy repo report
+        uses: actions/upload-artifact@v7
+        with:
+          name: trivy-repo
+          path: trivy-repo.json
+          retention-days: 1
+          if-no-files-found: warn
+
   build:
     name: Build and publish ${{ matrix.name }}
     runs-on: ubuntu-latest
@@ -165,6 +205,34 @@ jobs:
             org.opencontainers.image.description=${{ matrix.description }}
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.licenses=GPL-3.0
+
+      # Scan the image that was just pushed. Trivy resolves the manifest for
+      # the runner platform (amd64); all platforms contain the same modules,
+      # so amd64 is enough (same reasoning as the version collection below).
+      # Informational only — never fails the build.
+      - name: Scan image with Trivy
+        continue-on-error: true
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: ghcr.io/${{ github.actor }}/${{ matrix.name }}:${{ needs.metadata.outputs.release_tag }}
+          format: json
+          output: trivy-image-${{ matrix.name }}.json
+          exit-code: '0'
+          version: v0.70.0
+          timeout: 10m
+        env:
+          # GHCR packages may be private; Trivy reads these for registry auth.
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ github.token }}
+
+      - name: Upload Trivy image report
+        uses: actions/upload-artifact@v7
+        with:
+          name: trivy-image-${{ matrix.name }}
+          path: trivy-image-${{ matrix.name }}.json
+          retention-days: 1
+          if-no-files-found: warn
 
       # Read the versions from the image that was just pushed, so the release
       # notes show what was actually shipped. The modules are the ones listed
